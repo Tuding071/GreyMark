@@ -236,6 +236,7 @@ jobs:
           import androidx.compose.foundation.layout.height
           import androidx.compose.foundation.layout.padding
           import androidx.compose.foundation.layout.size
+          import androidx.compose.foundation.layout.width
           import androidx.compose.foundation.layout.systemBarsPadding
           import androidx.compose.foundation.shape.CircleShape
           import androidx.compose.foundation.shape.RoundedCornerShape
@@ -839,65 +840,61 @@ jobs:
 
               val topPad = maxOf(WindowInsets.statusBars.asPaddingValues().calculateTopPadding(), 28.dp)
               val botPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-              BoxWithConstraints(Modifier.fillMaxSize().background(BG)) {
-              val headH = maxHeight * 0.18f
-              Column(Modifier.fillMaxSize()) {
-                  // ROW 1: header (18% of screen)
-                  Column(
-                      Modifier.fillMaxWidth().height(headH).padding(start = 8.dp, end = 8.dp, top = topPad),
-                      verticalArrangement = Arrangement.Center
-                  ) {
-                  Row(
-                      Modifier.fillMaxWidth(),
-                      horizontalArrangement = Arrangement.spacedBy(6.dp)
-                  ) {
-                      GBtn("Add", !busy, Modifier.weight(1f)) { picker.launch(arrayOf("image/*")) }
-                      GBtn("Undo", canUndo && !busy, Modifier.weight(1f)) { view.undo() }
-                      GBtn("Redo", canRedo && !busy, Modifier.weight(1f)) { view.redo() }
-                      GBtn("Clear", canUndo && !busy, Modifier.weight(1f)) { confirmClear = true }
-                      GBtn("Save", meta != null && !busy, Modifier.weight(1f), acc = true) { save() }
-                  }
-                  Text(
-                      if (busy) "Working…" else info,
-                      color = grey,
-                      fontSize = 12.sp,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                      modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
-                  )
-                  }
-                  // ROW 2: body (canvas)
-                  AndroidView(factory = { view }, modifier = Modifier.fillMaxWidth().weight(1f))
-                  // ROW 3: footer (tools)
+
+              Column(Modifier.fillMaxSize().background(BG)) {
+                  // body: canvas
+                  AndroidView(factory = { view }, modifier = Modifier.fillMaxWidth().weight(1f).padding(top = topPad))
+                  // footer: everything else
                   Column(
                       Modifier.fillMaxWidth().background(PANEL)
-                          .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp + botPad)
+                          .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 8.dp + botPad)
                   ) {
+                      Text(
+                          if (busy) "Working…" else info,
+                          color = grey,
+                          fontSize = 12.sp,
+                          maxLines = 1,
+                          overflow = TextOverflow.Ellipsis,
+                          modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
+                      )
                       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                          GBtn("Add", !busy, Modifier.weight(1f)) { picker.launch(arrayOf("image/*")) }
+                          GBtn("Undo", canUndo && !busy, Modifier.weight(1f)) { view.undo() }
+                          GBtn("Redo", canRedo && !busy, Modifier.weight(1f)) { view.redo() }
+                          GBtn("Clear", canUndo && !busy, Modifier.weight(1f)) { confirmClear = true }
+                          GBtn("Save", meta != null && !busy, Modifier.weight(1f), acc = true) { save() }
+                      }
+                      Row(
+                          Modifier.fillMaxWidth().padding(top = 6.dp),
+                          horizontalArrangement = Arrangement.spacedBy(6.dp)
+                      ) {
                           GBtn("Brush", true, Modifier.weight(1f), sel = tool == 0) { tool = 0 }
                           GBtn("Eraser", true, Modifier.weight(1f), sel = tool == 1) { tool = 1 }
                           GBtn("Move", true, Modifier.weight(1f), sel = tool == 2) { tool = 2 }
                           GBtn("Fit", true, Modifier.weight(1f)) { view.fit() }
                       }
-                      Text("Size  ${sizeDp.roundToInt()}", color = grey, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
-                      Slider(
-                          value = sizeDp,
-                          onValueChange = { sizeDp = it; view.sizeDp = it; view.showPreview = true },
-                          onValueChangeFinished = { view.showPreview = false },
-                          valueRange = 2f..150f,
-                          colors = sliderColors
-                      )
-                      Text("Opacity  ${(opacity * 100).roundToInt()}%", color = grey, fontSize = 13.sp)
-                      Slider(
-                          value = opacity,
-                          onValueChange = { opacity = it },
-                          valueRange = 0.05f..1f,
-                          colors = sliderColors
-                      )
-                      Row(
-                          Modifier.fillMaxWidth().padding(top = 4.dp),
-                          horizontalArrangement = Arrangement.SpaceBetween
-                      ) {
+                      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                          Text("Size  ${sizeDp.roundToInt()}", color = grey, fontSize = 13.sp, modifier = Modifier.width(92.dp))
+                          Slider(
+                              value = sizeDp,
+                              onValueChange = { sizeDp = it; view.sizeDp = it; view.showPreview = true },
+                              onValueChangeFinished = { view.showPreview = false },
+                              valueRange = 2f..150f,
+                              colors = sliderColors,
+                              modifier = Modifier.weight(1f)
+                          )
+                      }
+                      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                          Text("Opacity ${(opacity * 100).roundToInt()}%", color = grey, fontSize = 13.sp, modifier = Modifier.width(92.dp))
+                          Slider(
+                              value = opacity,
+                              onValueChange = { opacity = it },
+                              valueRange = 0.05f..1f,
+                              colors = sliderColors,
+                              modifier = Modifier.weight(1f)
+                          )
+                      }
+                      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                           COLORS.forEachIndexed { i, c ->
                               val on = i == colorIdx
                               Box(
@@ -911,7 +908,6 @@ jobs:
                           }
                       }
                   }
-              }
               }
 
               if (confirmClear) {
