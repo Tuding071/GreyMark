@@ -224,6 +224,11 @@ jobs:
           import androidx.compose.foundation.clickable
           import androidx.compose.foundation.layout.Arrangement
           import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.BoxWithConstraints
+          import androidx.compose.foundation.layout.WindowInsets
+          import androidx.compose.foundation.layout.asPaddingValues
+          import androidx.compose.foundation.layout.navigationBars
+          import androidx.compose.foundation.layout.statusBars
           import androidx.compose.foundation.layout.Column
           import androidx.compose.foundation.layout.Row
           import androidx.compose.foundation.layout.fillMaxSize
@@ -832,9 +837,18 @@ jobs:
               )
               val grey = Color(0xFF9E9E9E)
 
-              Column(Modifier.fillMaxSize().background(BG).systemBarsPadding()) {
+              val topPad = maxOf(WindowInsets.statusBars.asPaddingValues().calculateTopPadding(), 28.dp)
+              val botPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+              BoxWithConstraints(Modifier.fillMaxSize().background(BG)) {
+              val headH = maxHeight * 0.18f
+              Column(Modifier.fillMaxSize()) {
+                  // ROW 1: header (18% of screen)
+                  Column(
+                      Modifier.fillMaxWidth().height(headH).padding(start = 8.dp, end = 8.dp, top = topPad),
+                      verticalArrangement = Arrangement.Center
+                  ) {
                   Row(
-                      Modifier.fillMaxWidth().padding(8.dp),
+                      Modifier.fillMaxWidth(),
                       horizontalArrangement = Arrangement.spacedBy(6.dp)
                   ) {
                       GBtn("Add", !busy, Modifier.weight(1f)) { picker.launch(arrayOf("image/*")) }
@@ -849,11 +863,15 @@ jobs:
                       fontSize = 12.sp,
                       maxLines = 1,
                       overflow = TextOverflow.Ellipsis,
-                      modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                      modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
                   )
+                  }
+                  // ROW 2: body (canvas)
                   AndroidView(factory = { view }, modifier = Modifier.fillMaxWidth().weight(1f))
+                  // ROW 3: footer (tools)
                   Column(
-                      Modifier.fillMaxWidth().background(PANEL).padding(horizontal = 12.dp, vertical = 8.dp)
+                      Modifier.fillMaxWidth().background(PANEL)
+                          .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp + botPad)
                   ) {
                       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                           GBtn("Brush", true, Modifier.weight(1f), sel = tool == 0) { tool = 0 }
@@ -893,6 +911,7 @@ jobs:
                           }
                       }
                   }
+              }
               }
 
               if (confirmClear) {
