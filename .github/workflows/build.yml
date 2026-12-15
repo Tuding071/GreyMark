@@ -1,0 +1,1025 @@
+# GreyMark — scribble marker for inpainting. One file: push it to .github/workflows/ and the APK builds.
+name: Build GreyMark
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - '.github/workflows/**'
+  workflow_dispatch:
+
+env:
+  BUILD_NUMBER: ${{ github.run_number }}
+  ### KEYSTORE: paste your fixed keystore base64 + password (same as your other apps) ###
+  KS_B64: ""
+  KS_PASS: "greyb123"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Local properties
+        run: echo "sdk.dir=/usr/local/lib/android/sdk" > local.properties
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-greymark-${{ hashFiles('.github/workflows/*.yml') }}
+          restore-keys: gradle-greymark-
+
+      - name: Generate project structure
+        run: |
+          mkdir -p app/src/main/java/com/grey/mark app/src/main/res/values
+          cat > settings.gradle.kts <<'GM_EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "GreyMark"
+          include(":app")
+          GM_EOF
+          cat > build.gradle.kts <<'GM_EOF'
+          plugins {
+              id("com.android.application") version "8.9.1" apply false
+              id("org.jetbrains.kotlin.android") version "2.2.0" apply false
+              id("org.jetbrains.kotlin.plugin.compose") version "2.2.0" apply false
+          }
+          GM_EOF
+          cat > app/build.gradle.kts <<'GM_EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+              id("org.jetbrains.kotlin.plugin.compose")
+          }
+
+          android {
+              namespace = "com.grey.mark"
+              compileSdk = 36
+
+              defaultConfig {
+                  applicationId = "com.grey.mark"
+                  minSdk = 26
+                  targetSdk = 36
+                  val bn = (System.getenv("BUILD_NUMBER") ?: "1").toInt()
+                  versionCode = bn
+                  versionName = bn.toString()
+              }
+
+              signingConfigs {
+                  create("release") {
+                      storeFile = file("release.keystore")
+                      storePassword = System.getenv("KS_PASS") ?: "greyb123"
+                      keyAlias = "greyb"
+                      keyPassword = System.getenv("KS_PASS") ?: "greyb123"
+                      storeType = "pkcs12"
+                  }
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                      isShrinkResources = false
+                      isDebuggable = false
+                      signingConfig = signingConfigs.getByName("release")
+                  }
+              }
+
+              splits {
+                  abi {
+                      isEnable = true
+                      reset()
+                      include("arm64-v8a")
+                      isUniversalApk = false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              buildFeatures { compose = true }
+
+              lint {
+                  checkReleaseBuilds = false
+                  abortOnError = false
+              }
+          }
+
+          kotlin {
+              compilerOptions {
+                  jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+              }
+          }
+
+          dependencies {
+              implementation(platform("androidx.compose:compose-bom:2025.05.00"))
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.foundation:foundation")
+              implementation("androidx.compose.material3:material3")
+              implementation("androidx.activity:activity-compose:1.10.1")
+              implementation("androidx.core:core-ktx:1.16.0")
+              implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+          }
+          GM_EOF
+          cat > gradle.properties <<'GM_EOF'
+          org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.suppressUnsupportedCompileSdk=36
+          kotlin.code.style=official
+          GM_EOF
+          cat > app/src/main/AndroidManifest.xml <<'GM_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+              <application
+                  android:allowBackup="false"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher_round"
+                  android:label="@string/app_name"
+                  android:theme="@style/Theme.GreyMark"
+                  android:largeHeap="true">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTop"
+                      android:screenOrientation="portrait"
+                      android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|uiMode|locale|layoutDirection|density|fontScale">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <data android:mimeType="image/*" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.SEND" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <data android:mimeType="image/*" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          GM_EOF
+          cat > app/src/main/res/values/themes.xml <<'GM_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.GreyMark" parent="android:Theme.Material.NoActionBar">
+                  <item name="android:windowBackground">@color/bg</item>
+                  <item name="android:statusBarColor">@android:color/transparent</item>
+                  <item name="android:navigationBarColor">@android:color/transparent</item>
+              </style>
+          </resources>
+          GM_EOF
+          echo '<resources><string name="app_name">GreyMark</string></resources>' > app/src/main/res/values/strings.xml
+          echo '<resources><color name="bg">#121212</color></resources>' > app/src/main/res/values/colors.xml
+          cat > app/src/main/java/com/grey/mark/MainActivity.kt <<'GM_EOF'
+          package com.grey.mark
+
+          import android.Manifest
+          import android.content.ContentValues
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.Canvas
+          import android.graphics.Matrix
+          import android.graphics.Paint
+          import android.graphics.PorterDuff
+          import android.graphics.PorterDuffXfermode
+          import android.media.ExifInterface
+          import android.media.MediaScannerConnection
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Environment
+          import android.provider.MediaStore
+          import android.provider.OpenableColumns
+          import android.view.MotionEvent
+          import android.view.View
+          import android.widget.Toast
+          import androidx.activity.ComponentActivity
+          import androidx.activity.SystemBarStyle
+          import androidx.activity.compose.rememberLauncherForActivityResult
+          import androidx.activity.compose.setContent
+          import androidx.activity.enableEdgeToEdge
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.border
+          import androidx.compose.foundation.clickable
+          import androidx.compose.foundation.layout.Arrangement
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.Row
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.foundation.layout.fillMaxWidth
+          import androidx.compose.foundation.layout.height
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.foundation.layout.size
+          import androidx.compose.foundation.layout.systemBarsPadding
+          import androidx.compose.foundation.shape.CircleShape
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.material3.AlertDialog
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.Slider
+          import androidx.compose.material3.SliderDefaults
+          import androidx.compose.material3.Text
+          import androidx.compose.material3.TextButton
+          import androidx.compose.material3.darkColorScheme
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.LaunchedEffect
+          import androidx.compose.runtime.MutableState
+          import androidx.compose.runtime.SideEffect
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableFloatStateOf
+          import androidx.compose.runtime.mutableIntStateOf
+          import androidx.compose.runtime.mutableStateOf
+          import androidx.compose.runtime.remember
+          import androidx.compose.runtime.rememberCoroutineScope
+          import androidx.compose.runtime.setValue
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.text.style.TextOverflow
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import androidx.compose.ui.viewinterop.AndroidView
+          import androidx.core.content.ContextCompat
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.launch
+          import kotlinx.coroutines.withContext
+          import java.io.File
+          import java.io.FileOutputStream
+          import kotlin.math.hypot
+          import kotlin.math.max
+          import kotlin.math.min
+          import kotlin.math.roundToInt
+
+          val COLORS = intArrayOf(
+              0xFFFF0000.toInt(), 0xFF00E000.toInt(), 0xFF0080FF.toInt(), 0xFFFFFF00.toInt(),
+              0xFFFF00FF.toInt(), 0xFFFFFFFF.toInt(), 0xFF000000.toInt()
+          )
+          val BG = Color(0xFF121212)
+          val PANEL = Color(0xFF1E1E1E)
+
+          class Fmt(val cf: Bitmap.CompressFormat, val q: Int, val mime: String, val ext: String)
+          class Meta(val name: String, val fmt: Fmt)
+          class Loaded(val bmp: Bitmap, val meta: Meta)
+
+          /** Output format = same as the source (jpg/jpeg, png, webp). Anything else falls back to PNG. */
+          @Suppress("DEPRECATION")
+          fun fmtFor(mime: String?, name: String): Fmt {
+              val ext = name.substringAfterLast('.', "").lowercase()
+              val m = (mime ?: "").lowercase()
+              val k = when {
+                  "jpeg" in m || "jpg" in m -> "jpg"
+                  "webp" in m -> "webp"
+                  "png" in m -> "png"
+                  ext == "jpg" || ext == "jpeg" -> "jpg"
+                  ext == "webp" -> "webp"
+                  else -> "png"
+              }
+              return when (k) {
+                  "jpg" -> Fmt(Bitmap.CompressFormat.JPEG, 100, "image/jpeg", if (ext == "jpeg") "jpeg" else "jpg")
+                  "webp" ->
+                      if (Build.VERSION.SDK_INT >= 30) Fmt(Bitmap.CompressFormat.WEBP_LOSSLESS, 80, "image/webp", "webp")
+                      else Fmt(Bitmap.CompressFormat.WEBP, 100, "image/webp", "webp")
+                  else -> Fmt(Bitmap.CompressFormat.PNG, 100, "image/png", "png")
+              }
+          }
+
+          fun decode(ctx: Context, uri: Uri): Loaded {
+              val cr = ctx.contentResolver
+              var name = uri.lastPathSegment?.substringAfterLast('/') ?: "image"
+              try {
+                  val c = cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                  if (c != null) {
+                      try {
+                          if (c.moveToFirst()) c.getString(0)?.let { name = it }
+                      } finally {
+                          c.close()
+                      }
+                  }
+              } catch (e: Exception) {
+              }
+              val o = BitmapFactory.Options()
+              o.inPreferredConfig = Bitmap.Config.ARGB_8888
+              var bmp = cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o) }
+                  ?: throw IllegalStateException("decode")
+              var ori = 1
+              try {
+                  cr.openInputStream(uri)?.use { ori = ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) }
+              } catch (e: Exception) {
+              }
+              val m = Matrix()
+              when (ori) {
+                  2 -> m.postScale(-1f, 1f)
+                  3 -> m.postRotate(180f)
+                  4 -> m.postScale(1f, -1f)
+                  5 -> { m.postRotate(90f); m.postScale(-1f, 1f) }
+                  6 -> m.postRotate(90f)
+                  7 -> { m.postRotate(-90f); m.postScale(-1f, 1f) }
+                  8 -> m.postRotate(-90f)
+                  else -> {}
+              }
+              if (!m.isIdentity) {
+                  val r = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+                  if (r !== bmp) { bmp.recycle(); bmp = r }
+              }
+              return Loaded(bmp, Meta(name, fmtFor(cr.getType(uri), name)))
+          }
+
+          fun writeOut(ctx: Context, bmp: Bitmap, meta: Meta): String {
+              val fmt = meta.fmt
+              val base = meta.name.substringBeforeLast('.', meta.name)
+              val fn = "${base}_mark.${fmt.ext}"
+              if (Build.VERSION.SDK_INT >= 29) {
+                  val cr = ctx.contentResolver
+                  val cv = ContentValues()
+                  cv.put(MediaStore.Images.Media.DISPLAY_NAME, fn)
+                  cv.put(MediaStore.Images.Media.MIME_TYPE, fmt.mime)
+                  cv.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/GreyMark")
+                  cv.put(MediaStore.Images.Media.IS_PENDING, 1)
+                  val uri = cr.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv)
+                      ?: throw IllegalStateException("insert")
+                  try {
+                      val ok = cr.openOutputStream(uri)!!.use { bmp.compress(fmt.cf, fmt.q, it) }
+                      if (!ok) throw IllegalStateException("compress")
+                      cv.clear()
+                      cv.put(MediaStore.Images.Media.IS_PENDING, 0)
+                      cr.update(uri, cv, null, null)
+                  } catch (e: Exception) {
+                      cr.delete(uri, null, null)
+                      throw e
+                  }
+                  return "Pictures/GreyMark/$fn"
+              }
+              val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "GreyMark")
+              dir.mkdirs()
+              var f = File(dir, fn)
+              var i = 1
+              while (f.exists()) { f = File(dir, "${base}_mark($i).${fmt.ext}"); i++ }
+              val ok = FileOutputStream(f).use { bmp.compress(fmt.cf, fmt.q, it) }
+              if (!ok) throw IllegalStateException("compress")
+              MediaScannerConnection.scanFile(ctx, arrayOf(f.absolutePath), arrayOf(fmt.mime), null)
+              return "Pictures/GreyMark/${f.name}"
+          }
+
+          class Stroke(val erase: Boolean, val w: Float) {
+              var p = FloatArray(64)
+              var n = 0
+              fun add(x: Float, y: Float) {
+                  if (n + 2 > p.size) p = p.copyOf(p.size * 2)
+                  p[n++] = x
+                  p[n++] = y
+              }
+          }
+
+          /**
+           * Marks live in a single ALPHA_8 mask drawn at full opacity; color + opacity are applied
+           * only when compositing, so overlapping strokes never get stronger.
+           */
+          class MarkView(ctx: Context) : View(ctx) {
+              var tool = 0 // 0 brush, 1 eraser, 2 move
+              var sizeDp = 24f
+                  set(v) { if (field != v) { field = v; invalidate() } }
+              var opacity = 0.5f
+                  set(v) { if (field != v) { field = v; invalidate() } }
+              var markColor = COLORS[0]
+                  set(v) { if (field != v) { field = v; invalidate() } }
+              var showPreview = false
+                  set(v) { if (field != v) { field = v; invalidate() } }
+              var locked = false
+              var onHistory: (() -> Unit)? = null
+              val canUndo: Boolean get() = strokes.isNotEmpty()
+              val canRedo: Boolean get() = redoList.isNotEmpty()
+
+              private var base: Bitmap? = null
+              private var mask: Bitmap? = null
+              private var mc: Canvas? = null
+              private var buf: Bitmap? = null
+              private var bc: Canvas? = null
+              private var big = false
+              private var iw = 0
+              private var ih = 0
+              private var sc = 1f
+              private var fitSc = 1f
+              private var tx = 0f
+              private var ty = 0f
+              private val dens = resources.displayMetrics.density
+              private val strokes = ArrayList<Stroke>()
+              private val redoList = ArrayList<Stroke>()
+              private var cur: Stroke? = null
+              private var mode = 0 // 0 draw, 1 pan, 2 pinch, 3 ignore until up
+              private var lx = 0f
+              private var ly = 0f
+              private var pd = 1f
+              private val bp = Paint(Paint.FILTER_BITMAP_FLAG)
+              private val mk = Paint(Paint.FILTER_BITMAP_FLAG)
+              private val lp = Paint(Paint.ANTI_ALIAS_FLAG)
+              private val fp = Paint(Paint.ANTI_ALIAS_FLAG)
+              private val ring = Paint(Paint.ANTI_ALIAS_FLAG)
+              private val clr = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+
+              init {
+                  lp.style = Paint.Style.STROKE
+                  lp.strokeCap = Paint.Cap.ROUND
+                  lp.strokeJoin = Paint.Join.ROUND
+                  lp.color = 0xFFFFFFFF.toInt()
+                  fp.style = Paint.Style.FILL
+                  fp.color = 0xFFFFFFFF.toInt()
+                  ring.style = Paint.Style.STROKE
+              }
+
+              fun setImage(b: Bitmap) {
+                  val m = Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ALPHA_8)
+                  base = b
+                  mask = m
+                  mc = Canvas(m)
+                  iw = b.width
+                  ih = b.height
+                  big = max(iw, ih) > 4096 || iw.toLong() * ih > 8_000_000L
+                  strokes.clear()
+                  redoList.clear()
+                  cur = null
+                  fit()
+                  onHistory?.invoke()
+                  invalidate()
+              }
+
+              fun fit() {
+                  if (iw == 0 || width == 0 || height == 0) return
+                  fitSc = min(width.toFloat() / iw, height.toFloat() / ih)
+                  sc = fitSc
+                  tx = (width - iw * sc) / 2f
+                  ty = (height - ih * sc) / 2f
+                  invalidate()
+              }
+
+              override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+                  super.onSizeChanged(w, h, ow, oh)
+                  buf = null
+                  bc = null
+                  fit()
+              }
+
+              fun undo() {
+                  if (strokes.isEmpty()) return
+                  redoList.add(strokes.removeAt(strokes.size - 1))
+                  rebuild()
+                  invalidate()
+                  onHistory?.invoke()
+              }
+
+              fun redo() {
+                  if (redoList.isEmpty()) return
+                  val s = redoList.removeAt(redoList.size - 1)
+                  strokes.add(s)
+                  full(s)
+                  invalidate()
+                  onHistory?.invoke()
+              }
+
+              fun clearAll() {
+                  strokes.clear()
+                  redoList.clear()
+                  mask?.eraseColor(0)
+                  invalidate()
+                  onHistory?.invoke()
+              }
+
+              /** Full-resolution copy of the image with the marks applied (same size as the source). */
+              fun composite(): Bitmap? {
+                  val b = base ?: return null
+                  val m = mask ?: return null
+                  val out = b.copy(Bitmap.Config.ARGB_8888, true) ?: return null
+                  val p = Paint()
+                  p.color = markColor
+                  p.alpha = (opacity * 255f).roundToInt()
+                  Canvas(out).drawBitmap(m, 0f, 0f, p)
+                  return out
+              }
+
+              // ---- stroke drawing into the mask ----
+              private fun prep(s: Stroke) {
+                  val x: PorterDuffXfermode? = if (s.erase) clr else null
+                  lp.xfermode = x
+                  fp.xfermode = x
+                  lp.strokeWidth = s.w
+              }
+
+              private fun dot(s: Stroke) {
+                  prep(s)
+                  mc?.drawCircle(s.p[0], s.p[1], s.w / 2f, fp)
+              }
+
+              private fun line(s: Stroke, k: Int) {
+                  prep(s)
+                  mc?.drawLine(s.p[2 * k - 2], s.p[2 * k - 1], s.p[2 * k], s.p[2 * k + 1], lp)
+              }
+
+              private fun full(s: Stroke) {
+                  if (s.n <= 2) dot(s) else for (k in 1 until s.n / 2) line(s, k)
+              }
+
+              private fun rebuild() {
+                  mask?.eraseColor(0)
+                  for (s in strokes) full(s)
+              }
+
+              private fun startStroke(x: Float, y: Float) {
+                  val s = Stroke(tool == 1, sizeDp * dens / sc)
+                  s.add((x - tx) / sc, (y - ty) / sc)
+                  cur = s
+                  dot(s)
+                  invalidate()
+              }
+
+              private fun addPt(s: Stroke, x: Float, y: Float) {
+                  val ix = (x - tx) / sc
+                  val iy = (y - ty) / sc
+                  val dx = ix - s.p[s.n - 2]
+                  val dy = iy - s.p[s.n - 1]
+                  if (dx * dx + dy * dy < 0.25f / (sc * sc)) return
+                  s.add(ix, iy)
+                  line(s, s.n / 2 - 1)
+              }
+
+              private fun endStroke() {
+                  val s = cur ?: return
+                  strokes.add(s)
+                  redoList.clear()
+                  cur = null
+                  onHistory?.invoke()
+              }
+
+              private fun cancelStroke() {
+                  if (cur != null) {
+                      cur = null
+                      rebuild()
+                      invalidate()
+                  }
+              }
+
+              // ---- view transform ----
+              private fun clamp() {
+                  val pad = 48f * dens
+                  val cw = iw * sc
+                  val ch = ih * sc
+                  tx = if (cw <= width) (width - cw) / 2f else tx.coerceIn(width - cw - pad, pad)
+                  ty = if (ch <= height) (height - ch) / 2f else ty.coerceIn(height - ch - pad, pad)
+              }
+
+              private fun zoomAt(f: Float, cx: Float, cy: Float) {
+                  val ns = (sc * f).coerceIn(fitSc * 0.5f, max(fitSc * 40f, 16f))
+                  val k = ns / sc
+                  tx = cx - (cx - tx) * k
+                  ty = cy - (cy - ty) * k
+                  sc = ns
+              }
+
+              private fun dist(e: MotionEvent): Float = hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1))
+
+              override fun onTouchEvent(e: MotionEvent): Boolean {
+                  if (base == null || locked) return true
+                  when (e.actionMasked) {
+                      MotionEvent.ACTION_DOWN -> {
+                          lx = e.x
+                          ly = e.y
+                          if (tool == 2) mode = 1 else { mode = 0; startStroke(e.x, e.y) }
+                      }
+                      MotionEvent.ACTION_POINTER_DOWN -> {
+                          cancelStroke()
+                          if (e.pointerCount == 2) {
+                              mode = 2
+                              pd = dist(e)
+                              lx = (e.getX(0) + e.getX(1)) / 2f
+                              ly = (e.getY(0) + e.getY(1)) / 2f
+                          } else mode = 3
+                      }
+                      MotionEvent.ACTION_MOVE -> {
+                          if (mode == 0) {
+                              val s = cur
+                              if (s != null) {
+                                  for (i in 0 until e.historySize) addPt(s, e.getHistoricalX(i), e.getHistoricalY(i))
+                                  addPt(s, e.x, e.y)
+                                  invalidate()
+                              }
+                          } else if (mode == 1) {
+                              tx += e.x - lx
+                              ty += e.y - ly
+                              lx = e.x
+                              ly = e.y
+                              clamp()
+                              invalidate()
+                          } else if (mode == 2 && e.pointerCount >= 2) {
+                              val d = dist(e)
+                              val mx = (e.getX(0) + e.getX(1)) / 2f
+                              val my = (e.getY(0) + e.getY(1)) / 2f
+                              if (pd > 0f) zoomAt(d / pd, lx, ly)
+                              tx += mx - lx
+                              ty += my - ly
+                              pd = d
+                              lx = mx
+                              ly = my
+                              clamp()
+                              invalidate()
+                          }
+                      }
+                      MotionEvent.ACTION_POINTER_UP -> mode = 3
+                      MotionEvent.ACTION_UP -> {
+                          endStroke()
+                          mode = 0
+                      }
+                      MotionEvent.ACTION_CANCEL -> {
+                          cancelStroke()
+                          mode = 0
+                      }
+                  }
+                  return true
+              }
+
+              // ---- rendering ----
+              private fun ensureBuf(): Bitmap {
+                  val o = buf
+                  if (o != null && o.width == width && o.height == height) return o
+                  val n = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                  buf = n
+                  bc = Canvas(n)
+                  return n
+              }
+
+              private fun paintContent(c: Canvas, b: Bitmap, m: Bitmap) {
+                  c.save()
+                  c.translate(tx, ty)
+                  c.scale(sc, sc)
+                  bp.isFilterBitmap = sc < 3f
+                  c.drawBitmap(b, 0f, 0f, bp)
+                  mk.color = markColor
+                  mk.alpha = (opacity * 255f).roundToInt()
+                  c.drawBitmap(m, 0f, 0f, mk)
+                  c.restore()
+              }
+
+              override fun onDraw(c: Canvas) {
+                  c.drawColor(0xFF0E0E0E.toInt())
+                  val b = base ?: return
+                  val m = mask ?: return
+                  if (big) {
+                      // huge images: composite the visible part in software (no GPU texture limits)
+                      val bf = ensureBuf()
+                      bf.eraseColor(0xFF0E0E0E.toInt())
+                      paintContent(bc!!, b, m)
+                      c.drawBitmap(bf, 0f, 0f, null)
+                  } else {
+                      paintContent(c, b, m)
+                  }
+                  if (showPreview && tool != 2) {
+                      val r = sizeDp * dens / 2f
+                      val cx = width / 2f
+                      val cy = height / 2f
+                      ring.strokeWidth = 4f
+                      ring.color = 0xFF000000.toInt()
+                      c.drawCircle(cx, cy, r, ring)
+                      ring.strokeWidth = 2f
+                      ring.color = 0xFFFFFFFF.toInt()
+                      c.drawCircle(cx, cy, r, ring)
+                  }
+              }
+          }
+
+          @Composable
+          fun GBtn(
+              t: String,
+              on: Boolean,
+              mod: Modifier = Modifier,
+              sel: Boolean = false,
+              acc: Boolean = false,
+              click: () -> Unit
+          ) {
+              val bg = when {
+                  !on -> Color(0xFF2A2A2A)
+                  sel -> Color.White
+                  acc -> Color(0xFFE0E0E0)
+                  else -> Color(0xFF3C3C3C)
+              }
+              val fg = when {
+                  !on -> Color(0xFF666666)
+                  sel || acc -> Color.Black
+                  else -> Color.White
+              }
+              Box(
+                  mod
+                      .height(46.dp)
+                      .clip(RoundedCornerShape(10.dp))
+                      .background(bg)
+                      .clickable(enabled = on, onClick = click),
+                  contentAlignment = Alignment.Center
+              ) {
+                  Text(t, color = fg, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+              }
+          }
+
+          @Composable
+          fun MarkApp(pending: MutableState<Uri?>, askStorage: () -> Unit) {
+              val ctx = LocalContext.current
+              val scope = rememberCoroutineScope()
+              var tool by remember { mutableIntStateOf(0) }
+              var sizeDp by remember { mutableFloatStateOf(24f) }
+              var opacity by remember { mutableFloatStateOf(0.5f) }
+              var colorIdx by remember { mutableIntStateOf(0) }
+              var canUndo by remember { mutableStateOf(false) }
+              var canRedo by remember { mutableStateOf(false) }
+              var meta by remember { mutableStateOf<Meta?>(null) }
+              var info by remember { mutableStateOf("Tap Add to open an image") }
+              var busy by remember { mutableStateOf(false) }
+              var confirmClear by remember { mutableStateOf(false) }
+              val view = remember {
+                  MarkView(ctx).also { v -> v.onHistory = { canUndo = v.canUndo; canRedo = v.canRedo } }
+              }
+              SideEffect {
+                  view.tool = tool
+                  view.sizeDp = sizeDp
+                  view.opacity = opacity
+                  view.markColor = COLORS[colorIdx]
+                  view.locked = busy
+              }
+
+              fun toast(s: String) {
+                  Toast.makeText(ctx, s, Toast.LENGTH_LONG).show()
+              }
+
+              fun load(uri: Uri) {
+                  if (busy) return
+                  busy = true
+                  view.locked = true
+                  scope.launch {
+                      try {
+                          val l = withContext(Dispatchers.IO) { decode(ctx, uri) }
+                          view.setImage(l.bmp)
+                          meta = l.meta
+                          info = "${l.meta.name}  ·  ${l.bmp.width}×${l.bmp.height}  ·  ${l.meta.fmt.ext.uppercase()}"
+                      } catch (t: Throwable) {
+                          toast("Can't open this image")
+                      }
+                      busy = false
+                  }
+              }
+
+              fun save() {
+                  val m = meta ?: return
+                  if (busy) return
+                  if (Build.VERSION.SDK_INT < 29 &&
+                      ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+                  ) {
+                      askStorage()
+                      toast("Allow storage, then tap Save again")
+                      return
+                  }
+                  busy = true
+                  view.locked = true
+                  scope.launch {
+                      val r = withContext(Dispatchers.IO) {
+                          try {
+                              val out = view.composite() ?: throw IllegalStateException("no image")
+                              try {
+                                  Result.success(writeOut(ctx, out, m))
+                              } finally {
+                                  out.recycle()
+                              }
+                          } catch (t: Throwable) {
+                              Result.failure<String>(t)
+                          }
+                      }
+                      busy = false
+                      toast(r.fold({ "Saved: $it" }, { "Save failed" }))
+                  }
+              }
+
+              val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u ->
+                  if (u != null) load(u)
+              }
+              LaunchedEffect(pending.value) {
+                  val u = pending.value
+                  if (u != null) {
+                      pending.value = null
+                      load(u)
+                  }
+              }
+
+              val sliderColors = SliderDefaults.colors(
+                  thumbColor = Color.White,
+                  activeTrackColor = Color.White,
+                  inactiveTrackColor = Color(0xFF555555)
+              )
+              val grey = Color(0xFF9E9E9E)
+
+              Column(Modifier.fillMaxSize().background(BG).systemBarsPadding()) {
+                  Row(
+                      Modifier.fillMaxWidth().padding(8.dp),
+                      horizontalArrangement = Arrangement.spacedBy(6.dp)
+                  ) {
+                      GBtn("Add", !busy, Modifier.weight(1f)) { picker.launch(arrayOf("image/*")) }
+                      GBtn("Undo", canUndo && !busy, Modifier.weight(1f)) { view.undo() }
+                      GBtn("Redo", canRedo && !busy, Modifier.weight(1f)) { view.redo() }
+                      GBtn("Clear", canUndo && !busy, Modifier.weight(1f)) { confirmClear = true }
+                      GBtn("Save", meta != null && !busy, Modifier.weight(1f), acc = true) { save() }
+                  }
+                  Text(
+                      if (busy) "Working…" else info,
+                      color = grey,
+                      fontSize = 12.sp,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                      modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                  )
+                  AndroidView(factory = { view }, modifier = Modifier.fillMaxWidth().weight(1f))
+                  Column(
+                      Modifier.fillMaxWidth().background(PANEL).padding(horizontal = 12.dp, vertical = 8.dp)
+                  ) {
+                      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                          GBtn("Brush", true, Modifier.weight(1f), sel = tool == 0) { tool = 0 }
+                          GBtn("Eraser", true, Modifier.weight(1f), sel = tool == 1) { tool = 1 }
+                          GBtn("Move", true, Modifier.weight(1f), sel = tool == 2) { tool = 2 }
+                          GBtn("Fit", true, Modifier.weight(1f)) { view.fit() }
+                      }
+                      Text("Size  ${sizeDp.roundToInt()}", color = grey, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+                      Slider(
+                          value = sizeDp,
+                          onValueChange = { sizeDp = it; view.sizeDp = it; view.showPreview = true },
+                          onValueChangeFinished = { view.showPreview = false },
+                          valueRange = 2f..150f,
+                          colors = sliderColors
+                      )
+                      Text("Opacity  ${(opacity * 100).roundToInt()}%", color = grey, fontSize = 13.sp)
+                      Slider(
+                          value = opacity,
+                          onValueChange = { opacity = it },
+                          valueRange = 0.05f..1f,
+                          colors = sliderColors
+                      )
+                      Row(
+                          Modifier.fillMaxWidth().padding(top = 4.dp),
+                          horizontalArrangement = Arrangement.SpaceBetween
+                      ) {
+                          COLORS.forEachIndexed { i, c ->
+                              val on = i == colorIdx
+                              Box(
+                                  Modifier
+                                      .size(38.dp)
+                                      .clip(CircleShape)
+                                      .background(Color(c))
+                                      .border(if (on) 3.dp else 1.dp, if (on) Color.White else Color(0xFF666666), CircleShape)
+                                      .clickable { colorIdx = i }
+                              )
+                          }
+                      }
+                  }
+              }
+
+              if (confirmClear) {
+                  AlertDialog(
+                      onDismissRequest = { confirmClear = false },
+                      containerColor = Color(0xFF2A2A2A),
+                      title = { Text("Clear all marks?", color = Color.White) },
+                      confirmButton = {
+                          TextButton(onClick = { view.clearAll(); confirmClear = false }) { Text("Clear", color = Color.White) }
+                      },
+                      dismissButton = {
+                          TextButton(onClick = { confirmClear = false }) { Text("Cancel", color = Color(0xFFBBBBBB)) }
+                      }
+                  )
+              }
+          }
+
+          class MainActivity : ComponentActivity() {
+              private val pending = mutableStateOf<Uri?>(null)
+              private val perm = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  enableEdgeToEdge(
+                      statusBarStyle = SystemBarStyle.dark(0),
+                      navigationBarStyle = SystemBarStyle.dark(0)
+                  )
+                  pending.value = uriFrom(intent)
+                  setContent {
+                      MaterialTheme(colorScheme = darkColorScheme()) {
+                          MarkApp(pending) { perm.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE) }
+                      }
+                  }
+              }
+
+              override fun onNewIntent(intent: Intent) {
+                  super.onNewIntent(intent)
+                  setIntent(intent)
+                  pending.value = uriFrom(intent)
+              }
+
+              @Suppress("DEPRECATION")
+              private fun uriFrom(i: Intent?): Uri? {
+                  if (i == null) return null
+                  return when (i.action) {
+                      Intent.ACTION_VIEW -> i.data
+                      Intent.ACTION_SEND ->
+                          if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                          else i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                      else -> null
+                  }
+              }
+          }
+          GM_EOF
+
+      - name: Restore fixed signing keystore
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > app/release.keystore
+          else
+            echo "::warning::KS_B64 empty - using a throwaway key (updates will need uninstall)"
+            keytool -genkeypair -keystore app/release.keystore -storetype pkcs12 -alias greyb \
+              -keyalg RSA -keysize 2048 -validity 36500 -storepass "$KS_PASS" -keypass "$KS_PASS" \
+              -dname "CN=GreyMark"
+          fi
+
+      - name: Generate launcher icons
+        run: |
+          python3 -m pip install -q --break-system-packages pillow || true
+          python3 - <<'GM_EOF'
+          from PIL import Image, ImageDraw
+          import os
+          S = 512
+          im = Image.new("RGBA", (S, S), (38, 38, 38, 255))
+          d = ImageDraw.Draw(im)
+          d.rounded_rectangle((80, 110, 432, 402), radius=30, fill=(205, 205, 205, 255))
+          d.polygon([(110, 400), (215, 240), (290, 335), (345, 275), (402, 400)], fill=(128, 128, 128, 255))
+          d.ellipse((335, 140, 385, 190), fill=(240, 240, 240, 255))
+          ov = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+          od = ImageDraw.Draw(ov)
+          pts = [(130, 310), (205, 190), (255, 320), (325, 205), (395, 335)]
+          col = (255, 40, 40, 150)
+          od.line(pts, fill=col, width=56, joint="curve")
+          for x, y in pts:
+              od.ellipse((x - 28, y - 28, x + 28, y + 28), fill=col)
+          im = Image.alpha_composite(im, ov)
+          for dn, px in {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}.items():
+              out = "app/src/main/res/mipmap-" + dn
+              os.makedirs(out, exist_ok=True)
+              sq = im.resize((px, px), Image.LANCZOS)
+              sq.save(out + "/ic_launcher.png")
+              m = Image.new("L", (px * 4, px * 4), 0)
+              ImageDraw.Draw(m).ellipse((0, 0, px * 4 - 1, px * 4 - 1), fill=255)
+              m = m.resize((px, px), Image.LANCZOS)
+              r = sq.copy()
+              r.putalpha(m)
+              r.save(out + "/ic_launcher_round.png")
+          GM_EOF
+
+      - name: Gradle wrapper
+        run: gradle wrapper --gradle-version 8.11.1 --no-daemon
+
+      - name: Build release APK
+        run: |
+          ./gradlew clean assembleRelease --no-daemon
+
+      - name: Verify APK
+        run: |
+          APK=app/build/outputs/apk/release/app-arm64-v8a-release.apk
+          BT=$(ls -d /usr/local/lib/android/sdk/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs "$APK" | tee cert.txt | grep -E "SHA-256|Verifies" || true
+
+      - name: Bundle
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk out/GreyMark-${{ github.run_number }}.apk
+          cp app/src/main/java/com/grey/mark/MainActivity.kt out/
+          cp .github/workflows/*.yml out/ || true
+          {
+            echo "GreyMark build ${{ github.run_number }}"
+            echo "commit ${{ github.sha }}"
+            date -u
+            cat cert.txt
+          } > out/BUILD_INFO.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GreyMark-${{ github.run_number }}
+          path: out/
+          retention-days: 30
