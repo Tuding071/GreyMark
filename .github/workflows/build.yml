@@ -833,10 +833,15 @@ jobs:
 
               private fun restorePending() {
                   val b = pendBackup
-                  if (b != null) {
-                      bmpPaint.xfermode = srcMode
-                      mc?.drawBitmap(b, pendRect.left.toFloat(), pendRect.top.toFloat(), bmpPaint)
+                  val c = mc
+                  if (b != null && c != null) {
+                      // clear the whole pending rect, then put the saved pixels back (no blend-mode tricks)
+                      c.save()
+                      c.clipRect(pendRect.left, pendRect.top, pendRect.right, pendRect.bottom)
+                      c.drawColor(0, PorterDuff.Mode.CLEAR)
+                      c.restore()
                       bmpPaint.xfermode = null
+                      c.drawBitmap(b, pendRect.left.toFloat(), pendRect.top.toFloat(), bmpPaint)
                   }
                   pendBackup = null
                   pend = null
