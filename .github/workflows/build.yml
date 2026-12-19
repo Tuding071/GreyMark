@@ -1,5 +1,5 @@
-# GreyMark — scribble marker for inpainting. One file: push it to .github/workflows/ and the APK builds.
-name: Build GreyMark
+# GreyMask — scribble marker for inpainting. One file: push it to .github/workflows/ and the APK builds.
+name: Build GreyMask
 
 on:
   push:
@@ -38,7 +38,7 @@ jobs:
 
       - name: Generate project structure
         run: |
-          mkdir -p app/src/main/java/com/grey/mark app/src/main/res/values
+          mkdir -p app/src/main/java/com/grey/mask app/src/main/res/values
           cat > settings.gradle.kts <<'GM_EOF'
           pluginManagement {
               repositories { google(); mavenCentral(); gradlePluginPortal() }
@@ -47,7 +47,7 @@ jobs:
               repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
               repositories { google(); mavenCentral() }
           }
-          rootProject.name = "GreyMark"
+          rootProject.name = "GreyMask"
           include(":app")
           GM_EOF
           cat > build.gradle.kts <<'GM_EOF'
@@ -65,11 +65,11 @@ jobs:
           }
 
           android {
-              namespace = "com.grey.mark"
+              namespace = "com.grey.mask"
               compileSdk = 36
 
               defaultConfig {
-                  applicationId = "com.grey.mark"
+                  applicationId = "com.grey.mask"
                   minSdk = 26
                   targetSdk = 36
                   val bn = (System.getenv("BUILD_NUMBER") ?: "1").toInt()
@@ -149,7 +149,7 @@ jobs:
                   android:icon="@mipmap/ic_launcher"
                   android:roundIcon="@mipmap/ic_launcher_round"
                   android:label="@string/app_name"
-                  android:theme="@style/Theme.GreyMark"
+                  android:theme="@style/Theme.GreyMask"
                   android:largeHeap="true">
                   <activity
                       android:name=".MainActivity"
@@ -178,20 +178,21 @@ jobs:
           cat > app/src/main/res/values/themes.xml <<'GM_EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
-              <style name="Theme.GreyMark" parent="android:Theme.Material.NoActionBar">
+              <style name="Theme.GreyMask" parent="android:Theme.Material.NoActionBar">
                   <item name="android:windowBackground">@color/bg</item>
                   <item name="android:statusBarColor">@android:color/transparent</item>
                   <item name="android:navigationBarColor">@android:color/transparent</item>
               </style>
           </resources>
           GM_EOF
-          echo '<resources><string name="app_name">GreyMark</string></resources>' > app/src/main/res/values/strings.xml
+          echo '<resources><string name="app_name">GreyMask</string></resources>' > app/src/main/res/values/strings.xml
           echo '<resources><color name="bg">#121212</color></resources>' > app/src/main/res/values/colors.xml
-          cat > app/src/main/java/com/grey/mark/MainActivity.kt <<'GM_EOF'
-          package com.grey.mark
+          cat > app/src/main/java/com/grey/mask/MainActivity.kt <<'GM_EOF'
+          package com.grey.mask
 
           import android.Manifest
           import android.content.ContentValues
+          import android.content.ContentResolver
           import android.content.Context
           import android.content.Intent
           import android.content.pm.PackageManager
@@ -200,6 +201,8 @@ jobs:
           import android.graphics.Canvas
           import android.graphics.Matrix
           import android.graphics.Paint
+          import android.graphics.Rect
+          import android.graphics.RectF
           import android.graphics.PorterDuff
           import android.graphics.PorterDuffXfermode
           import android.media.ExifInterface
@@ -270,10 +273,22 @@ jobs:
           import androidx.compose.ui.viewinterop.AndroidView
           import androidx.core.content.ContextCompat
           import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.Job
+          import kotlinx.coroutines.delay
+          import kotlinx.coroutines.isActive
           import kotlinx.coroutines.launch
           import kotlinx.coroutines.withContext
+          import java.io.ByteArrayOutputStream
+          import java.io.DataOutputStream
+          import java.util.zip.CRC32
+          import java.util.zip.Deflater
+          import java.util.zip.DeflaterOutputStream
           import java.io.File
+          import java.nio.ByteBuffer
           import java.io.FileOutputStream
+          import kotlin.math.abs
+          import kotlin.math.ceil
+          import kotlin.math.floor
           import kotlin.math.hypot
           import kotlin.math.max
           import kotlin.math.min
@@ -286,13 +301,17 @@ jobs:
           val BG = Color(0xFF121212)
           val PANEL = Color(0xFF1E1E1E)
 
-          class Fmt(val cf: Bitmap.CompressFormat, val q: Int, val mime: String, val ext: String)
-          class Meta(val name: String, val fmt: Fmt)
+          class Fmt(val cf: Bitmap.CompressFormat, val q: Int, val mime: String, val ext: String, val tune: Boolean)
+          class Meta(val name: String, val fmt: Fmt, val size: Long, val estQ: Int, val ori: Int)
           class Loaded(val bmp: Bitmap, val meta: Meta)
+          class Sniff(var size: Long = 0L, var estQ: Int = 92, var lossless: Boolean = false)
 
-          /** Output format = same as the source (jpg/jpeg, png, webp). Anything else falls back to PNG. */
+          fun fmtSize(b: Long): String =
+              if (b >= 1048576L) "%.2f MB".format(b / 1048576.0) else "${b / 1024} KB"
+
+          /** Output format = same as the source (jpg/jpeg, png, webp lossy/lossless). Anything else falls back to PNG. */
           @Suppress("DEPRECATION")
-          fun fmtFor(mime: String?, name: String): Fmt {
+          fun fmtFor(mime: String?, name: String, lossless: Boolean): Fmt {
               val ext = name.substringAfterLast('.', "").lowercase()
               val m = (mime ?: "").lowercase()
               val k = when {
@@ -304,37 +323,63 @@ jobs:
                   else -> "png"
               }
               return when (k) {
-                  "jpg" -> Fmt(Bitmap.CompressFormat.JPEG, 100, "image/jpeg", if (ext == "jpeg") "jpeg" else "jpg")
+                  "jpg" -> Fmt(Bitmap.CompressFormat.JPEG, 95, "image/jpeg", if (ext == "jpeg") "jpeg" else "jpg", true)
                   "webp" ->
-                      if (Build.VERSION.SDK_INT >= 30) Fmt(Bitmap.CompressFormat.WEBP_LOSSLESS, 80, "image/webp", "webp")
-                      else Fmt(Bitmap.CompressFormat.WEBP, 100, "image/webp", "webp")
-                  else -> Fmt(Bitmap.CompressFormat.PNG, 100, "image/png", "png")
+                      if (Build.VERSION.SDK_INT >= 30) {
+                          if (lossless) Fmt(Bitmap.CompressFormat.WEBP_LOSSLESS, 100, "image/webp", "webp", false)
+                          else Fmt(Bitmap.CompressFormat.WEBP_LOSSY, 90, "image/webp", "webp", true)
+                      } else Fmt(Bitmap.CompressFormat.WEBP, 90, "image/webp", "webp", true)
+                  else -> Fmt(Bitmap.CompressFormat.PNG, 100, "image/png", "png", false)
               }
           }
 
-          fun decode(ctx: Context, uri: Uri): Loaded {
-              val cr = ctx.contentResolver
-              var name = uri.lastPathSegment?.substringAfterLast('/') ?: "image"
+          /** Reads the file header: WebP lossy/lossless, and the JPEG quality estimated from its quantization table. */
+          fun sniff(cr: ContentResolver, uri: Uri, sn: Sniff) {
               try {
-                  val c = cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                  if (c != null) {
-                      try {
-                          if (c.moveToFirst()) c.getString(0)?.let { name = it }
-                      } finally {
-                          c.close()
+                  cr.openInputStream(uri)?.use { ins ->
+                      val b = ByteArray(262144)
+                      var n = 0
+                      while (n < b.size) {
+                          val r = ins.read(b, n, b.size - n)
+                          if (r <= 0) break
+                          n += r
+                      }
+                      if (n > 16 && b[0].toInt() == 0x52 && b[1].toInt() == 0x49 && b[8].toInt() == 0x57) {
+                          var pos = 12
+                          while (pos + 8 <= n) {
+                              val t = String(b, pos, 4, Charsets.ISO_8859_1)
+                              val sz = (b[pos + 4].toInt() and 255) or ((b[pos + 5].toInt() and 255) shl 8) or
+                                  ((b[pos + 6].toInt() and 255) shl 16) or ((b[pos + 7].toInt() and 255) shl 24)
+                              if (t == "VP8L") { sn.lossless = true; break }
+                              if (t == "VP8 ") break
+                              if (sz < 0) break
+                              pos += 8 + sz + (sz and 1)
+                          }
+                      } else if (n > 4 && (b[0].toInt() and 255) == 0xFF && (b[1].toInt() and 255) == 0xD8) {
+                          var i = 2
+                          while (i + 4 < n) {
+                              if ((b[i].toInt() and 255) != 0xFF) break
+                              val mk = b[i + 1].toInt() and 255
+                              if (mk == 0x01 || (mk in 0xD0..0xD8)) { i += 2; continue }
+                              if (mk == 0xDA) break
+                              val len = ((b[i + 2].toInt() and 255) shl 8) or (b[i + 3].toInt() and 255)
+                              if (mk == 0xDB && i + 69 <= n && (b[i + 4].toInt() shr 4) == 0) {
+                                  var sum = 0
+                                  for (k in 0 until 64) sum += b[i + 5 + k].toInt() and 255
+                                  val s = 100f * sum / 3688f
+                                  val q = if (s <= 100f) (200f - s) / 2f else 5000f / s
+                                  sn.estQ = q.roundToInt().coerceIn(20, 100)
+                                  break
+                              }
+                              i += 2 + len
+                          }
                       }
                   }
               } catch (e: Exception) {
               }
-              val o = BitmapFactory.Options()
-              o.inPreferredConfig = Bitmap.Config.ARGB_8888
-              var bmp = cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o) }
-                  ?: throw IllegalStateException("decode")
-              var ori = 1
-              try {
-                  cr.openInputStream(uri)?.use { ori = ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) }
-              } catch (e: Exception) {
-              }
+          }
+
+          fun oriMatrix(ori: Int): Matrix {
               val m = Matrix()
               when (ori) {
                   2 -> m.postScale(-1f, 1f)
@@ -346,29 +391,123 @@ jobs:
                   8 -> m.postRotate(-90f)
                   else -> {}
               }
+              return m
+          }
+
+          /** Minimal 8-bit grayscale PNG writer; [fill] sets row[1..w] for line y (row[0] is the filter byte). */
+          fun pngGray(w: Int, h: Int, fill: (Int, ByteArray) -> Unit): ByteArray {
+              val bo = ByteArrayOutputStream()
+              val ds = DataOutputStream(bo)
+              fun chunk(type: String, d: ByteArray) {
+                  val tb = type.toByteArray(Charsets.ISO_8859_1)
+                  ds.writeInt(d.size)
+                  ds.write(tb)
+                  ds.write(d)
+                  val crc = CRC32()
+                  crc.update(tb)
+                  crc.update(d)
+                  ds.writeInt(crc.value.toInt())
+              }
+              ds.write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+              val ih = ByteBuffer.allocate(13)
+              ih.putInt(w)
+              ih.putInt(h)
+              ih.put(8.toByte())
+              ih.put(0.toByte())
+              ih.put(0.toByte())
+              ih.put(0.toByte())
+              ih.put(0.toByte())
+              chunk("IHDR", ih.array())
+              val z = ByteArrayOutputStream()
+              val df = Deflater(9)
+              val dos = DeflaterOutputStream(z, df, 65536)
+              val row = ByteArray(w + 1)
+              for (y in 0 until h) {
+                  fill(y, row)
+                  dos.write(row)
+              }
+              dos.finish()
+              dos.close()
+              df.end()
+              chunk("IDAT", z.toByteArray())
+              chunk("IEND", ByteArray(0))
+              ds.flush()
+              return bo.toByteArray()
+          }
+
+          fun decode(ctx: Context, uri: Uri): Loaded {
+              val cr = ctx.contentResolver
+              var name = uri.lastPathSegment?.substringAfterLast('/') ?: "image"
+              val sn = Sniff()
+              try {
+                  val c = cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+                  if (c != null) {
+                      try {
+                          if (c.moveToFirst()) {
+                              c.getString(0)?.let { name = it }
+                              if (!c.isNull(1)) sn.size = c.getLong(1)
+                          }
+                      } finally {
+                          c.close()
+                      }
+                  }
+              } catch (e: Exception) {
+              }
+              sniff(cr, uri, sn)
+              val o = BitmapFactory.Options()
+              o.inPreferredConfig = Bitmap.Config.ARGB_8888
+              var bmp = cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o) }
+                  ?: throw IllegalStateException("decode")
+              var ori = 1
+              try {
+                  cr.openInputStream(uri)?.use { ori = ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) }
+              } catch (e: Exception) {
+              }
+              val m = oriMatrix(ori)
               if (!m.isIdentity) {
                   val r = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
                   if (r !== bmp) { bmp.recycle(); bmp = r }
               }
-              return Loaded(bmp, Meta(name, fmtFor(cr.getType(uri), name)))
+              return Loaded(bmp, Meta(name, fmtFor(cr.getType(uri), name, sn.lossless), sn.size, sn.estQ, ori))
           }
 
-          fun writeOut(ctx: Context, bmp: Bitmap, meta: Meta): String {
-              val fmt = meta.fmt
+          fun enc(bmp: Bitmap, cf: Bitmap.CompressFormat, q: Int): ByteArray {
+              val bo = ByteArrayOutputStream(1 shl 20)
+              bmp.compress(cf, q, bo)
+              return bo.toByteArray()
+          }
+
+          /** Highest quality whose output is not bigger than the original file (few probes, starts at the estimate). */
+          fun encodeToSize(bmp: Bitmap, cf: Bitmap.CompressFormat, target: Long, est: Int): ByteArray {
+              var lo = 20
+              var hi = 100
+              var q = est.coerceIn(lo, hi)
+              var best: ByteArray? = null
+              var n = 0
+              while (lo <= hi && n < 6) {
+                  val b = enc(bmp, cf, q)
+                  if (b.size <= target) { best = b; lo = q + 1 } else { hi = q - 1 }
+                  q = (lo + hi) / 2
+                  n++
+              }
+              return best ?: enc(bmp, cf, 35)
+          }
+
+          fun writeOut(ctx: Context, data: ByteArray, meta: Meta): String {
               val base = meta.name.substringBeforeLast('.', meta.name)
-              val fn = "${base}_mark.${fmt.ext}"
+              val fn = "${base}_masked.png"
+              val note = "  (${fmtSize(data.size.toLong())})"
               if (Build.VERSION.SDK_INT >= 29) {
                   val cr = ctx.contentResolver
                   val cv = ContentValues()
                   cv.put(MediaStore.Images.Media.DISPLAY_NAME, fn)
-                  cv.put(MediaStore.Images.Media.MIME_TYPE, fmt.mime)
-                  cv.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/GreyMark")
+                  cv.put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                  cv.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/GreyMask")
                   cv.put(MediaStore.Images.Media.IS_PENDING, 1)
                   val uri = cr.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv)
                       ?: throw IllegalStateException("insert")
                   try {
-                      val ok = cr.openOutputStream(uri)!!.use { bmp.compress(fmt.cf, fmt.q, it) }
-                      if (!ok) throw IllegalStateException("compress")
+                      cr.openOutputStream(uri)!!.use { it.write(data) }
                       cv.clear()
                       cv.put(MediaStore.Images.Media.IS_PENDING, 0)
                       cr.update(uri, cv, null, null)
@@ -376,20 +515,21 @@ jobs:
                       cr.delete(uri, null, null)
                       throw e
                   }
-                  return "Pictures/GreyMark/$fn"
+                  return "Pictures/GreyMask/$fn$note"
               }
-              val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "GreyMark")
+              val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "GreyMask")
               dir.mkdirs()
               var f = File(dir, fn)
               var i = 1
-              while (f.exists()) { f = File(dir, "${base}_mark($i).${fmt.ext}"); i++ }
-              val ok = FileOutputStream(f).use { bmp.compress(fmt.cf, fmt.q, it) }
-              if (!ok) throw IllegalStateException("compress")
-              MediaScannerConnection.scanFile(ctx, arrayOf(f.absolutePath), arrayOf(fmt.mime), null)
-              return "Pictures/GreyMark/${f.name}"
+              while (f.exists()) { f = File(dir, "${base}_masked($i).png"); i++ }
+              FileOutputStream(f).use { it.write(data) }
+              MediaScannerConnection.scanFile(ctx, arrayOf(f.absolutePath), arrayOf("image/png"), null)
+              return "Pictures/GreyMask/${f.name}$note"
           }
 
-          class Stroke(val erase: Boolean, val w: Float) {
+          open class Op
+
+          class Stroke(val erase: Boolean, val w: Float) : Op() {
               var p = FloatArray(64)
               var n = 0
               fun add(x: Float, y: Float) {
@@ -399,12 +539,58 @@ jobs:
               }
           }
 
+          /** A wand selection: small ALPHA_8 crop drawn (scaled, filtered) into [dst] in image coords. */
+          class BmpOp(val src: Bitmap, val dst: RectF, val erase: Boolean) : Op()
+
+          class SmoothOp(val r: Int) : Op()
+
+          class WandRes(val src: Bitmap, val dst: RectF)
+
+          private val DX = intArrayOf(-1, 0, 1, -1, 1, -1, 0, 1)
+          private val DY = intArrayOf(-1, -1, -1, 0, 0, 1, 1, 1)
+
+          /** Box blur + contrast curve: rounds jaggies and gives clean anti-aliased mask edges. */
+          fun boxSmooth(src: ByteArray, w: Int, h: Int, r: Int): ByteArray {
+              val tmp = ByteArray(w * h)
+              val win = 2 * r + 1
+              for (y in 0 until h) {
+                  val o = y * w
+                  var sum = 0
+                  for (x in -r..r) sum += src[o + x.coerceIn(0, w - 1)].toInt() and 255
+                  for (x in 0 until w) {
+                      tmp[o + x] = (sum / win).toByte()
+                      val add = min(x + r + 1, w - 1)
+                      val rem = max(x - r, 0)
+                      sum += (src[o + add].toInt() and 255) - (src[o + rem].toInt() and 255)
+                  }
+              }
+              val out = ByteArray(w * h)
+              val col = IntArray(w)
+              for (y in -r..r) {
+                  val yy = y.coerceIn(0, h - 1) * w
+                  for (x in 0 until w) col[x] += tmp[yy + x].toInt() and 255
+              }
+              val k = r.toFloat()
+              for (y in 0 until h) {
+                  val o = y * w
+                  for (x in 0 until w) {
+                      val v = col[x] / win
+                      val t = ((v - 110) * k).toInt() + 128
+                      out[o + x] = (if (t < 0) 0 else if (t > 255) 255 else t).toByte()
+                  }
+                  val addO = min(y + r + 1, h - 1) * w
+                  val remO = max(y - r, 0) * w
+                  for (x in 0 until w) col[x] += (tmp[addO + x].toInt() and 255) - (tmp[remO + x].toInt() and 255)
+              }
+              return out
+          }
+
           /**
            * Marks live in a single ALPHA_8 mask drawn at full opacity; color + opacity are applied
            * only when compositing, so overlapping strokes never get stronger.
            */
           class MarkView(ctx: Context) : View(ctx) {
-              var tool = 0 // 0 brush, 1 eraser, 2 move
+              var tool = 0 // 0 brush, 1 eraser, 2 move, 3 wand
               var sizeDp = 24f
                   set(v) { if (field != v) { field = v; invalidate() } }
               var opacity = 0.5f
@@ -415,8 +601,10 @@ jobs:
                   set(v) { if (field != v) { field = v; invalidate() } }
               var locked = false
               var onHistory: (() -> Unit)? = null
-              val canUndo: Boolean get() = strokes.isNotEmpty()
+              var onWandTap: ((Float, Float) -> Unit)? = null
+              val canUndo: Boolean get() = strokes.isNotEmpty() || pend != null
               val canRedo: Boolean get() = redoList.isNotEmpty()
+              val hasPending: Boolean get() = pend != null
 
               private var base: Bitmap? = null
               private var mask: Bitmap? = null
@@ -431,19 +619,32 @@ jobs:
               private var tx = 0f
               private var ty = 0f
               private val dens = resources.displayMetrics.density
-              private val strokes = ArrayList<Stroke>()
-              private val redoList = ArrayList<Stroke>()
+              private val strokes = ArrayList<Op>()
+              private val redoList = ArrayList<Op>()
               private var cur: Stroke? = null
-              private var mode = 0 // 0 draw, 1 pan, 2 pinch, 3 ignore until up
+              private var pend: BmpOp? = null
+              private var pendBackup: Bitmap? = null
+              private var pendRect = Rect()
+              private var mode = 0 // 0 draw, 1 pan, 2 pinch, 3 ignore until up, 4 wand tap
               private var lx = 0f
               private var ly = 0f
+              private var dx0 = 0f
+              private var dy0 = 0f
               private var pd = 1f
+              private var wpix: IntArray? = null
+              private var wq: IntArray? = null
+              private var wsel: ByteArray? = null
+              private var sw = 0
+              private var sh = 0
               private val bp = Paint(Paint.FILTER_BITMAP_FLAG)
               private val mk = Paint(Paint.FILTER_BITMAP_FLAG)
               private val lp = Paint(Paint.ANTI_ALIAS_FLAG)
               private val fp = Paint(Paint.ANTI_ALIAS_FLAG)
               private val ring = Paint(Paint.ANTI_ALIAS_FLAG)
+              private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG)
               private val clr = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+              private val srcMode = PorterDuffXfermode(PorterDuff.Mode.SRC)
+              private val dstOut = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
 
               init {
                   lp.style = Paint.Style.STROKE
@@ -466,6 +667,11 @@ jobs:
                   strokes.clear()
                   redoList.clear()
                   cur = null
+                  pend = null
+                  pendBackup = null
+                  wpix = null
+                  wq = null
+                  wsel = null
                   fit()
                   onHistory?.invoke()
                   invalidate()
@@ -488,6 +694,7 @@ jobs:
               }
 
               fun undo() {
+                  if (pend != null) { cancelPending(); return }
                   if (strokes.isEmpty()) return
                   redoList.add(strokes.removeAt(strokes.size - 1))
                   rebuild()
@@ -496,7 +703,7 @@ jobs:
               }
 
               fun redo() {
-                  if (redoList.isEmpty()) return
+                  if (pend != null || redoList.isEmpty()) return
                   val s = redoList.removeAt(redoList.size - 1)
                   strokes.add(s)
                   full(s)
@@ -505,6 +712,8 @@ jobs:
               }
 
               fun clearAll() {
+                  pend = null
+                  pendBackup = null
                   strokes.clear()
                   redoList.clear()
                   mask?.eraseColor(0)
@@ -524,7 +733,7 @@ jobs:
                   return out
               }
 
-              // ---- stroke drawing into the mask ----
+              // ---- ops drawn into the mask ----
               private fun prep(s: Stroke) {
                   val x: PorterDuffXfermode? = if (s.erase) clr else null
                   lp.xfermode = x
@@ -542,8 +751,25 @@ jobs:
                   mc?.drawLine(s.p[2 * k - 2], s.p[2 * k - 1], s.p[2 * k], s.p[2 * k + 1], lp)
               }
 
-              private fun full(s: Stroke) {
-                  if (s.n <= 2) dot(s) else for (k in 1 until s.n / 2) line(s, k)
+              private fun drawBmp(o: BmpOp) {
+                  bmpPaint.xfermode = if (o.erase) dstOut else null
+                  mc?.drawBitmap(o.src, null, o.dst, bmpPaint)
+                  bmpPaint.xfermode = null
+              }
+
+              private fun full(o: Op) {
+                  if (o is Stroke) {
+                      if (o.n <= 2) {
+                          dot(o)
+                      } else {
+                          for (k in 1 until o.n / 2) line(o, k)
+                      }
+                  } else if (o is BmpOp) {
+                      drawBmp(o)
+                  } else if (o is SmoothOp) {
+                      val r = smoothCompute(o.r)
+                      if (r != null) writeMask(r)
+                  }
               }
 
               private fun rebuild() {
@@ -551,7 +777,229 @@ jobs:
                   for (s in strokes) full(s)
               }
 
+              /** Black/white mask (white = marked, hard 50% cutoff) in the ORIGINAL file's pixel orientation. */
+              fun encodeMaskPng(ori: Int): ByteArray? {
+                  var m = mask ?: return null
+                  val om = oriMatrix(ori)
+                  if (!om.isIdentity) {
+                      val inv = Matrix()
+                      if (om.invert(inv)) m = Bitmap.createBitmap(m, 0, 0, m.width, m.height, inv, true)
+                  }
+                  val w = m.width
+                  val h = m.height
+                  val line = IntArray(w)
+                  val white = 0xFF.toByte()
+                  val black = 0.toByte()
+                  return pngGray(w, h) { y, row ->
+                      m.getPixels(line, 0, w, 0, y, w, 1)
+                      for (x in 0 until w) row[x + 1] = if ((line[x] ushr 24) >= 128) white else black
+                  }
+              }
+
+              // ---- smooth ----
+              fun smoothRadius(): Int = (max(iw, ih) / 700).coerceIn(2, 10)
+
+              fun smoothCompute(r: Int): ByteArray? {
+                  val m = mask ?: return null
+                  val w = m.width
+                  val h = m.height
+                  if (m.rowBytes != w) return null
+                  val src = ByteArray(w * h)
+                  m.copyPixelsToBuffer(ByteBuffer.wrap(src))
+                  return boxSmooth(src, w, h, r)
+              }
+
+              private fun writeMask(o: ByteArray) {
+                  mask?.copyPixelsFromBuffer(ByteBuffer.wrap(o))
+              }
+
+              fun applySmooth(r: Int, o: ByteArray) {
+                  writeMask(o)
+                  strokes.add(SmoothOp(r))
+                  redoList.clear()
+                  invalidate()
+                  onHistory?.invoke()
+              }
+
+              // ---- wand (pending selection lives inside the mask until committed) ----
+              fun commitPending() {
+                  val p = pend ?: return
+                  strokes.add(p)
+                  redoList.clear()
+                  pend = null
+                  pendBackup = null
+                  onHistory?.invoke()
+              }
+
+              private fun restorePending() {
+                  val b = pendBackup
+                  if (b != null) {
+                      bmpPaint.xfermode = srcMode
+                      mc?.drawBitmap(b, pendRect.left.toFloat(), pendRect.top.toFloat(), bmpPaint)
+                      bmpPaint.xfermode = null
+                  }
+                  pendBackup = null
+                  pend = null
+              }
+
+              fun cancelPending() {
+                  if (pend != null) {
+                      restorePending()
+                      invalidate()
+                      onHistory?.invoke()
+                  }
+              }
+
+              fun setPending(r: WandRes?, cut: Boolean) {
+                  restorePending()
+                  val m = mask
+                  if (r != null && m != null) {
+                      val rc = Rect(
+                          floor(r.dst.left).toInt().coerceIn(0, iw),
+                          floor(r.dst.top).toInt().coerceIn(0, ih),
+                          ceil(r.dst.right).toInt().coerceIn(0, iw),
+                          ceil(r.dst.bottom).toInt().coerceIn(0, ih)
+                      )
+                      if (rc.width() > 0 && rc.height() > 0) {
+                          val bk = Bitmap.createBitmap(rc.width(), rc.height(), Bitmap.Config.ALPHA_8)
+                          Canvas(bk).drawBitmap(m, -rc.left.toFloat(), -rc.top.toFloat(), null)
+                          pendBackup = bk
+                          pendRect = rc
+                          val o = BmpOp(r.src, r.dst, cut)
+                          pend = o
+                          drawBmp(o)
+                      }
+                  }
+                  invalidate()
+                  onHistory?.invoke()
+              }
+
+              private fun ensureWork(): Boolean {
+                  if (wpix != null) return true
+                  val b = base ?: return false
+                  val f = min(1f, 2400f / max(iw, ih))
+                  val w = max(1, (iw * f).roundToInt())
+                  val h = max(1, (ih * f).roundToInt())
+                  val sm = if (f >= 1f) b else Bitmap.createScaledBitmap(b, w, h, true)
+                  val a = IntArray(w * h)
+                  sm.getPixels(a, 0, w, 0, 0, w, h)
+                  if (sm !== b) sm.recycle()
+                  sw = w
+                  sh = h
+                  wq = IntArray(w * h)
+                  wsel = ByteArray(w * h)
+                  wpix = a
+                  return true
+              }
+
+              /** mode 0 = Color, 1 = Object (edge-bounded reach), 2 = Both. Runs off the UI thread. */
+              @Synchronized
+              fun wandCompute(px: Float, py: Float, mode: Int, spread: Int, cancelled: () -> Boolean): WandRes? {
+                  if (!ensureWork()) return null
+                  val a = wpix ?: return null
+                  val q = wq ?: return null
+                  val sel = wsel ?: return null
+                  java.util.Arrays.fill(sel, 0.toByte())
+                  val xs = iw.toFloat() / sw
+                  val ys = ih.toFloat() / sh
+                  val x0 = (px / xs).toInt().coerceIn(0, sw - 1)
+                  val y0 = (py / ys).toInt().coerceIn(0, sh - 1)
+                  var r0 = 0
+                  var g0 = 0
+                  var b0 = 0
+                  var cnt = 0
+                  for (yy in max(0, y0 - 1)..min(sh - 1, y0 + 1)) {
+                      for (xx in max(0, x0 - 1)..min(sw - 1, x0 + 1)) {
+                          val p = a[yy * sw + xx]
+                          r0 += (p shr 16) and 255
+                          g0 += (p shr 8) and 255
+                          b0 += p and 255
+                          cnt++
+                      }
+                  }
+                  r0 /= cnt
+                  g0 /= cnt
+                  b0 /= cnt
+                  val tol = spread * 2.2f
+                  val tol2 = (tol * tol).toInt()
+                  val edge = 26
+                  val reach = if (mode == 1) max(1, (spread / 100f * 0.6f * max(sw, sh)).toInt()) else Int.MAX_VALUE
+                  var head = 0
+                  var tail = 0
+                  val s0 = y0 * sw + x0
+                  sel[s0] = 1
+                  q[tail++] = s0
+                  var level = 0
+                  var levelEnd = tail
+                  var minX = x0
+                  var maxX = x0
+                  var minY = y0
+                  var maxY = y0
+                  while (head < tail) {
+                      if (head == levelEnd) {
+                          level++
+                          levelEnd = tail
+                          if (level > reach) break
+                      }
+                      val cp = q[head++]
+                      val cx = cp % sw
+                      val cy = cp / sw
+                      val cpix = a[cp]
+                      val cr = (cpix shr 16) and 255
+                      val cg = (cpix shr 8) and 255
+                      val cb = cpix and 255
+                      for (d in 0 until 8) {
+                          val nx = cx + DX[d]
+                          val ny = cy + DY[d]
+                          if (nx < 0 || ny < 0 || nx >= sw || ny >= sh) continue
+                          val ni = ny * sw + nx
+                          if (sel[ni].toInt() != 0) continue
+                          val np = a[ni]
+                          val nr = (np shr 16) and 255
+                          val ng = (np shr 8) and 255
+                          val nb = np and 255
+                          if (mode != 0) {
+                              if (max(abs(nr - cr), max(abs(ng - cg), abs(nb - cb))) > edge) continue
+                          }
+                          if (mode != 1) {
+                              val er = nr - r0
+                              val eg = ng - g0
+                              val eb = nb - b0
+                              if (er * er + eg * eg + eb * eb > tol2) continue
+                          }
+                          sel[ni] = 1
+                          q[tail++] = ni
+                          if (nx < minX) minX = nx
+                          if (nx > maxX) maxX = nx
+                          if (ny < minY) minY = ny
+                          if (ny > maxY) maxY = ny
+                      }
+                      if ((head and 0x3FFF) == 0 && cancelled()) return null
+                  }
+                  val bx0 = max(0, minX - 1)
+                  val by0 = max(0, minY - 1)
+                  val bx1 = min(sw - 1, maxX + 1)
+                  val by1 = min(sh - 1, maxY + 1)
+                  val cw = bx1 - bx0 + 1
+                  val ch = by1 - by0 + 1
+                  val out = ByteArray(cw * ch)
+                  val on = 0xFF.toByte()
+                  for (yy in 0 until ch) {
+                      val so = (by0 + yy) * sw + bx0
+                      val oo = yy * cw
+                      for (xx in 0 until cw) {
+                          if (sel[so + xx].toInt() != 0) out[oo + xx] = on
+                      }
+                  }
+                  val bm = Bitmap.createBitmap(cw, ch, Bitmap.Config.ALPHA_8)
+                  if (bm.rowBytes != cw) return null
+                  bm.copyPixelsFromBuffer(ByteBuffer.wrap(out))
+                  return WandRes(bm, RectF(bx0 * xs, by0 * ys, (bx1 + 1) * xs, (by1 + 1) * ys))
+              }
+
+              // ---- brush strokes ----
               private fun startStroke(x: Float, y: Float) {
+                  commitPending()
                   val s = Stroke(tool == 1, sizeDp * dens / sc)
                   s.add((x - tx) / sc, (y - ty) / sc)
                   cur = s
@@ -610,7 +1058,11 @@ jobs:
                       MotionEvent.ACTION_DOWN -> {
                           lx = e.x
                           ly = e.y
-                          if (tool == 2) mode = 1 else { mode = 0; startStroke(e.x, e.y) }
+                          dx0 = e.x
+                          dy0 = e.y
+                          if (tool == 2) mode = 1
+                          else if (tool == 3) mode = 4
+                          else { mode = 0; startStroke(e.x, e.y) }
                       }
                       MotionEvent.ACTION_POINTER_DOWN -> {
                           cancelStroke()
@@ -629,6 +1081,8 @@ jobs:
                                   addPt(s, e.x, e.y)
                                   invalidate()
                               }
+                          } else if (mode == 4) {
+                              if (hypot(e.x - dx0, e.y - dy0) > 14f * dens) mode = 1
                           } else if (mode == 1) {
                               tx += e.x - lx
                               ty += e.y - ly
@@ -652,6 +1106,7 @@ jobs:
                       }
                       MotionEvent.ACTION_POINTER_UP -> mode = 3
                       MotionEvent.ACTION_UP -> {
+                          if (mode == 4) onWandTap?.invoke((e.x - tx) / sc, (e.y - ty) / sc)
                           endStroke()
                           mode = 0
                       }
@@ -698,7 +1153,7 @@ jobs:
                   } else {
                       paintContent(c, b, m)
                   }
-                  if (showPreview && tool != 2) {
+                  if (showPreview && tool < 2) {
                       val r = sizeDp * dens / 2f
                       val cx = width / 2f
                       val cy = height / 2f
@@ -719,6 +1174,7 @@ jobs:
               mod: Modifier = Modifier,
               sel: Boolean = false,
               acc: Boolean = false,
+              fs: Int = 14,
               click: () -> Unit
           ) {
               val bg = when {
@@ -740,7 +1196,7 @@ jobs:
                       .clickable(enabled = on, onClick = click),
                   contentAlignment = Alignment.Center
               ) {
-                  Text(t, color = fg, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                  Text(t, color = fg, fontSize = fs.sp, fontWeight = FontWeight.Medium, maxLines = 1)
               }
           }
 
@@ -758,19 +1214,62 @@ jobs:
               var info by remember { mutableStateOf("Tap Add to open an image") }
               var busy by remember { mutableStateOf(false) }
               var confirmClear by remember { mutableStateOf(false) }
+              var wandMode by remember { mutableIntStateOf(2) }
+              var wandSpread by remember { mutableFloatStateOf(30f) }
+              var wandCut by remember { mutableStateOf(false) }
+              var seedX by remember { mutableFloatStateOf(-1f) }
+              var seedY by remember { mutableFloatStateOf(-1f) }
+              var pendingOn by remember { mutableStateOf(false) }
+              val wandJob = remember { arrayOfNulls<Job>(1) }
               val view = remember {
-                  MarkView(ctx).also { v -> v.onHistory = { canUndo = v.canUndo; canRedo = v.canRedo } }
+                  MarkView(ctx).also { v ->
+                      v.onHistory = {
+                          canUndo = v.canUndo
+                          canRedo = v.canRedo
+                          pendingOn = v.hasPending
+                          if (!v.hasPending) { seedX = -1f; seedY = -1f }
+                      }
+                  }
               }
+
+              fun toast(s: String) {
+                  Toast.makeText(ctx, s, Toast.LENGTH_LONG).show()
+              }
+
+              fun setTool(t: Int) {
+                  if (t != 3) view.commitPending()
+                  tool = t
+              }
+
+              fun runWand() {
+                  val sx = seedX
+                  val sy = seedY
+                  if (sx < 0f) return
+                  wandJob[0]?.cancel()
+                  val md = wandMode
+                  val sp = wandSpread.toInt()
+                  val cut = wandCut
+                  wandJob[0] = scope.launch {
+                      delay(50)
+                      val r = withContext(Dispatchers.Default) { view.wandCompute(sx, sy, md, sp) { !isActive } }
+                      if (seedX == sx && seedY == sy) view.setPending(r, cut)
+                  }
+              }
+
+              fun wandTap(x: Float, y: Float) {
+                  view.commitPending()
+                  seedX = x
+                  seedY = y
+                  runWand()
+              }
+
               SideEffect {
                   view.tool = tool
                   view.sizeDp = sizeDp
                   view.opacity = opacity
                   view.markColor = COLORS[colorIdx]
                   view.locked = busy
-              }
-
-              fun toast(s: String) {
-                  Toast.makeText(ctx, s, Toast.LENGTH_LONG).show()
+                  view.onWandTap = { x, y -> wandTap(x, y) }
               }
 
               fun load(uri: Uri) {
@@ -782,7 +1281,7 @@ jobs:
                           val l = withContext(Dispatchers.IO) { decode(ctx, uri) }
                           view.setImage(l.bmp)
                           meta = l.meta
-                          info = "${l.meta.name}  ·  ${l.bmp.width}×${l.bmp.height}  ·  ${l.meta.fmt.ext.uppercase()}"
+                          info = "${l.meta.name}  ·  ${l.bmp.width}×${l.bmp.height}  ·  ${l.meta.fmt.ext.uppercase()}  ·  ${fmtSize(l.meta.size)}"
                       } catch (t: Throwable) {
                           toast("Can't open this image")
                       }
@@ -800,23 +1299,37 @@ jobs:
                       toast("Allow storage, then tap Save again")
                       return
                   }
+                  view.commitPending()
                   busy = true
                   view.locked = true
                   scope.launch {
                       val r = withContext(Dispatchers.IO) {
                           try {
-                              val out = view.composite() ?: throw IllegalStateException("no image")
-                              try {
-                                  Result.success(writeOut(ctx, out, m))
-                              } finally {
-                                  out.recycle()
-                              }
+                              val out = view.encodeMaskPng(m.ori) ?: throw IllegalStateException("no image")
+                              Result.success(writeOut(ctx, out, m))
                           } catch (t: Throwable) {
                               Result.failure<String>(t)
                           }
                       }
                       busy = false
                       toast(r.fold({ "Saved: $it" }, { "Save failed" }))
+                  }
+              }
+
+              fun smooth() {
+                  if (busy || meta == null) return
+                  view.commitPending()
+                  val r = view.smoothRadius()
+                  busy = true
+                  view.locked = true
+                  scope.launch {
+                      try {
+                          val o = withContext(Dispatchers.Default) { view.smoothCompute(r) }
+                          if (o != null) view.applySmooth(r, o)
+                      } catch (t: Throwable) {
+                          toast("Smooth failed")
+                      }
+                      busy = false
                   }
               }
 
@@ -837,7 +1350,6 @@ jobs:
                   inactiveTrackColor = Color(0xFF555555)
               )
               val grey = Color(0xFF9E9E9E)
-
               val topPad = maxOf(WindowInsets.statusBars.asPaddingValues().calculateTopPadding(), 28.dp)
               val botPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
@@ -866,23 +1378,48 @@ jobs:
                       }
                       Row(
                           Modifier.fillMaxWidth().padding(top = 6.dp),
-                          horizontalArrangement = Arrangement.spacedBy(6.dp)
+                          horizontalArrangement = Arrangement.spacedBy(4.dp)
                       ) {
-                          GBtn("Brush", true, Modifier.weight(1f), sel = tool == 0) { tool = 0 }
-                          GBtn("Eraser", true, Modifier.weight(1f), sel = tool == 1) { tool = 1 }
-                          GBtn("Move", true, Modifier.weight(1f), sel = tool == 2) { tool = 2 }
-                          GBtn("Fit", true, Modifier.weight(1f)) { view.fit() }
+                          GBtn("Brush", true, Modifier.weight(1f), sel = tool == 0, fs = 12) { setTool(0) }
+                          GBtn("Eraser", true, Modifier.weight(1f), sel = tool == 1, fs = 12) { setTool(1) }
+                          GBtn("Wand", true, Modifier.weight(1f), sel = tool == 3, fs = 12) { setTool(3) }
+                          GBtn("Move", true, Modifier.weight(1f), sel = tool == 2, fs = 12) { setTool(2) }
+                          GBtn("Fit", true, Modifier.weight(1f), fs = 12) { view.fit() }
+                          GBtn("Smooth", meta != null && !busy, Modifier.weight(1f), fs = 12) { smooth() }
                       }
-                      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                          Text("Size  ${sizeDp.roundToInt()}", color = grey, fontSize = 13.sp, modifier = Modifier.width(92.dp))
-                          Slider(
-                              value = sizeDp,
-                              onValueChange = { sizeDp = it; view.sizeDp = it; view.showPreview = true },
-                              onValueChangeFinished = { view.showPreview = false },
-                              valueRange = 2f..150f,
-                              colors = sliderColors,
-                              modifier = Modifier.weight(1f)
-                          )
+                      if (tool == 3) {
+                          Row(
+                              Modifier.fillMaxWidth().padding(top = 6.dp),
+                              horizontalArrangement = Arrangement.spacedBy(6.dp)
+                          ) {
+                              GBtn("Color", true, Modifier.weight(1f), sel = wandMode == 0) { wandMode = 0; runWand() }
+                              GBtn("Object", true, Modifier.weight(1f), sel = wandMode == 1) { wandMode = 1; runWand() }
+                              GBtn("Both", true, Modifier.weight(1f), sel = wandMode == 2) { wandMode = 2; runWand() }
+                              GBtn(if (wandCut) "Cut" else "Add", true, Modifier.weight(1f)) { wandCut = !wandCut; runWand() }
+                          }
+                          Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                              Text("Spread ${wandSpread.roundToInt()}", color = grey, fontSize = 13.sp, modifier = Modifier.width(92.dp))
+                              Slider(
+                                  value = wandSpread,
+                                  onValueChange = { wandSpread = it; runWand() },
+                                  valueRange = 1f..100f,
+                                  colors = sliderColors,
+                                  modifier = Modifier.weight(1f)
+                              )
+                              GBtn("Apply", pendingOn, Modifier.width(70.dp), acc = true) { view.commitPending() }
+                          }
+                      } else {
+                          Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                              Text("Size  ${sizeDp.roundToInt()}", color = grey, fontSize = 13.sp, modifier = Modifier.width(92.dp))
+                              Slider(
+                                  value = sizeDp,
+                                  onValueChange = { sizeDp = it; view.sizeDp = it; view.showPreview = true },
+                                  onValueChangeFinished = { view.showPreview = false },
+                                  valueRange = 2f..150f,
+                                  colors = sliderColors,
+                                  modifier = Modifier.weight(1f)
+                              )
+                          }
                       }
                       Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                           Text("Opacity ${(opacity * 100).roundToInt()}%", color = grey, fontSize = 13.sp, modifier = Modifier.width(92.dp))
@@ -971,7 +1508,7 @@ jobs:
             echo "::warning::KS_B64 empty - using a throwaway key (updates will need uninstall)"
             keytool -genkeypair -keystore app/release.keystore -storetype pkcs12 -alias greyb \
               -keyalg RSA -keysize 2048 -validity 36500 -storepass "$KS_PASS" -keypass "$KS_PASS" \
-              -dname "CN=GreyMark"
+              -dname "CN=GreyMask"
           fi
 
       - name: Generate launcher icons
@@ -1023,11 +1560,11 @@ jobs:
       - name: Bundle
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk out/GreyMark-${{ github.run_number }}.apk
-          cp app/src/main/java/com/grey/mark/MainActivity.kt out/
+          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk out/GreyMask-${{ github.run_number }}.apk
+          cp app/src/main/java/com/grey/mask/MainActivity.kt out/
           cp .github/workflows/*.yml out/ || true
           {
-            echo "GreyMark build ${{ github.run_number }}"
+            echo "GreyMask build ${{ github.run_number }}"
             echo "commit ${{ github.sha }}"
             date -u
             cat cert.txt
@@ -1035,6 +1572,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: GreyMark-${{ github.run_number }}
+          name: GreyMask-${{ github.run_number }}
           path: out/
           retention-days: 30
