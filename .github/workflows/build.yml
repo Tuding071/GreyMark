@@ -193,6 +193,7 @@ jobs:
 
           import android.Manifest
           import android.content.ContentValues
+          import android.app.Activity
           import android.content.ContentResolver
           import android.content.Context
           import android.content.Intent
@@ -852,6 +853,7 @@ jobs:
               private var buf: Bitmap? = null
               private var bc: Canvas? = null
               private var big = false
+              private var needFit = true
               private var iw = 0
               private var ih = 0
               private var sc = 1f
@@ -912,6 +914,7 @@ jobs:
                   wpix = null
                   wq = null
                   wsel = null
+                  needFit = true
                   fit()
                   onHistory?.invoke()
                   invalidate()
@@ -923,6 +926,7 @@ jobs:
                   sc = fitSc
                   tx = (width - iw * sc) / 2f
                   ty = (height - ih * sc) / 2f
+                  needFit = false
                   invalidate()
               }
 
@@ -930,7 +934,19 @@ jobs:
                   super.onSizeChanged(w, h, ow, oh)
                   buf = null
                   bc = null
-                  fit()
+                  if (iw == 0) return
+                  val wasFit = abs(sc - fitSc) < fitSc * 0.001f
+                  if (needFit || ow == 0 || oh == 0 || wasFit) {
+                      fit()
+                  } else {
+                      // layout changed (e.g. tool panel got taller/shorter): keep zoom + position, same center
+                      fitSc = min(w.toFloat() / iw, h.toFloat() / ih)
+                      sc = max(sc, fitSc * 0.5f)
+                      tx += (w - ow) / 2f
+                      ty += (h - oh) / 2f
+                      clamp()
+                      invalidate()
+                  }
               }
 
               fun undo() {
@@ -1603,8 +1619,24 @@ jobs:
                   }
               }
 
-              val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u ->
-                  if (u != null) load(u)
+              val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+                  val u = r.data?.data ?: r.data?.clipData?.getItemAt(0)?.uri
+                  if (r.resultCode == Activity.RESULT_OK && u != null) load(u)
+              }
+              fun pickImage() {
+                  // chooser: system Files, gallery apps and any third-party file manager
+                  val get = Intent(Intent.ACTION_GET_CONTENT)
+                  get.type = "image/*"
+                  get.addCategory(Intent.CATEGORY_OPENABLE)
+                  val pick = Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+                  pick.type = "image/*"
+                  val ch = Intent.createChooser(get, "Open image")
+                  ch.putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(pick))
+                  try {
+                      picker.launch(ch)
+                  } catch (e: Exception) {
+                      toast("No app can pick images")
+                  }
               }
               LaunchedEffect(pending.value) {
                   val u = pending.value
@@ -1658,7 +1690,7 @@ jobs:
                           }
                       }
                       Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                          GBtn("Add", !busy, Modifier.weight(1f)) { picker.launch(arrayOf("image/*")) }
+                          GBtn("Add", !busy, Modifier.weight(1f)) { pickImage() }
                           GBtn("Undo", canUndo && !busy, Modifier.weight(1f)) { view.undo() }
                           GBtn("Redo", canRedo && !busy, Modifier.weight(1f)) { view.redo() }
                           GBtn("Clear", canUndo && !busy, Modifier.weight(1f)) { confirmClear = true }
